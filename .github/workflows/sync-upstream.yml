@@ -1,0 +1,98 @@
+
+name: Synchronize Mqvi stable release
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mqvi-upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+
+    env:
+      GH_TOKEN: ${{ github.token }}
+
+    steps:
+      - name: Synchronize stable release
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          gh auth setup-git
+
+          git clone --no-checkout \
+            --single-branch \
+            --branch custom \
+            "https://github.com/${GITHUB_REPOSITORY}.git" \
+            mqvi
+
+          cd mqvi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git fetch origin tag sync-patch-base
+
+          TAG=$(curl -fsSL \
+            https://api.github.com/repos/akinalpfdn/Mqvi/releases/latest \
+            | jq -er '.tag_name')
+
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Unexpected release tag: $TAG"
+            exit 1
+          fi
+
+          echo "Latest stable release: $TAG"
+
+          git fetch --no-tags \
+            https://github.com/akinalpfdn/Mqvi.git \
+            "refs/tags/$TAG:refs/tags/$TAG"
+
+          NEW_BASE=$(git rev-parse "$TAG^{commit}")
+          CURRENT=$(git rev-parse origin/custom)
+
+          OLD_BASE=$(git show \
+            origin/custom:.mqvi-upstream | tr -d '\r\n')
+
+          if [ "$NEW_BASE" = "$OLD_BASE" ]; then
+            echo "Already up to date"
+            exit 0
+          fi
+
+          git merge-base --is-ancestor "$OLD_BASE" "$NEW_BASE" || {
+            echo "Non-linear upstream update. Manual review required."
+            exit 1
+          }
+
+          git switch --detach "$NEW_BASE"
+
+          if ! git cherry-pick sync-patch-base; then
+            echo "::error::Patch conflict. Custom branch was not changed."
+            git diff --name-only --diff-filter=U
+            git cherry-pick --abort
+            exit 1
+          fi
+
+          git rm -r --ignore-unmatch .github/workflows
+
+          printf '%s\n' "$NEW_BASE" > .mqvi-upstream
+
+          git add -f .mqvi-upstream
+
+          TREE=$(git write-tree)
+
+          COMMIT=$(git commit-tree "$TREE" \
+            -p "$CURRENT" \
+            -m "Update custom Mqvi to $TAG")
+
+          git push origin "${COMMIT}:refs/heads/custom"
+
+          echo "Successfully updated to $TAG"
