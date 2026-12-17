@@ -58,12 +58,40 @@ jobs:
 
           NEW_BASE=$(git rev-parse "$TAG^{commit}")
           CURRENT=$(git rev-parse origin/custom)
+          publish_release() {
+            local commit="$1"
+            local release_tag="mqvi-${TAG}-custom"
 
+            local existing_tag
+            existing_tag=$(git ls-remote --refs origin \
+              "refs/tags/$release_tag" | cut -f1)
+
+            if [ -z "$existing_tag" ]; then
+              git push origin "${commit}:refs/tags/${release_tag}"
+            elif [ "$existing_tag" != "$commit" ]; then
+              echo "Release tag already points to another commit"
+              return 1
+            fi
+
+            if gh release view "$release_tag" \
+              --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              echo "Release already exists: $release_tag"
+              return 0
+            fi
+
+            gh release create "$release_tag" \
+              --repo "$GITHUB_REPOSITORY" \
+              --verify-tag \
+              --title "Mqvi Custom $TAG" \
+              --notes "Based on upstream $TAG with custom modifications." \
+              --latest
+          }
           OLD_BASE=$(git show \
             origin/custom:.mqvi-upstream | tr -d '\r\n')
 
           if [ "$NEW_BASE" = "$OLD_BASE" ]; then
             echo "Already up to date"
+            publish_release "$CURRENT"
             exit 0
           fi
 
@@ -93,6 +121,8 @@ jobs:
             -p "$CURRENT" \
             -m "Update custom Mqvi to $TAG")
 
-          git push origin "${COMMIT}:refs/heads/custom"
+                    git push origin "${COMMIT}:refs/heads/custom"
 
-          echo "Successfully updated to $TAG"
+          publish_release "$COMMIT"
+
+          echo "Successfully updated and released $TAG"
