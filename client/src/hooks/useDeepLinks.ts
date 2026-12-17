@@ -1,5 +1,5 @@
 /**
- * useDeepLinks — routes a tapped mqvi.net link into the app (Capacitor only).
+ * useDeepLinks — routes a tapped chat.nullv.space link into the app (Capacitor only).
  */
 
 import { useEffect, useRef } from "react";

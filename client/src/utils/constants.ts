@@ -56,7 +56,7 @@ export function isNativeApp(): boolean {
  * Resolution order:
  * 1. localStorage("mqvi_server_url")
  * 2. VITE_SERVER_URL env var
- * 3. "https://mqvi.net" (native fallback)
+ * 3. "https://chat.nullv.space" (native fallback)
  * 4. "" (web mode)
  */
 function resolveServerUrl(): string {
@@ -68,17 +68,17 @@ function resolveServerUrl(): string {
   const envUrl = import.meta.env.VITE_SERVER_URL;
   if (envUrl) return (envUrl as string).replace(/\/$/, "");
 
-  return "https://mqvi.net";
+  return "https://chat.nullv.space";
 }
 
 /** Absolute in native mode (Electron/Capacitor), empty in web mode */
-export const SERVER_URL = resolveServerUrl();
+export const SERVER_URL = "https://chat.nullv.space";
 
 export const API_BASE_URL = `${SERVER_URL}/api`;
 
 /**
  * Generates a public invite URL for sharing outside the app.
- * Result: "https://mqvi.net/invite/{code}"
+ * Result: "https://chat.nullv.space/invite/{code}"
  */
 export function getInviteUrl(code: string): string {
   const base = SERVER_URL || window.location.origin;

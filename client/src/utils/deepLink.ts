@@ -1,8 +1,8 @@
 /**
- * Deep links — maps an incoming mqvi.net link onto an in-app route.
+ * Deep links — maps an incoming chat.nullv.space link onto an in-app route.
  */
 
-const APP_LINK_HOST = "mqvi.net";
+const APP_LINK_HOST = "chat.nullv.space";
 const INVITE_PREFIX = "/invite/";
 const CHANNELS_PATH = "/channels";
 
