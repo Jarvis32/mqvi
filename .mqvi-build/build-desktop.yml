@@ -1,0 +1,281 @@
+
+name: Build Custom Mqvi
+
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: ["Synchronize Mqvi stable release"]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mqvi-custom-build
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      sha: ${{ steps.release.outputs.sha }}
+      build: ${{ steps.release.outputs.build }}
+
+    steps:
+      - name: Check release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          RELEASE=$(gh release view \
+            --repo "$GITHUB_REPOSITORY" \
+            --json tagName,assets)
+
+          TAG=$(echo "$RELEASE" | jq -r '.tagName')
+
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+
+          SHA=$(gh api \
+            "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" \
+            --jq '.object.sha')
+
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+
+          BUILD=false
+
+          for FILE in \
+            mqvi-setup.exe \
+            mqvi-setup.AppImage \
+            mqvi-server-linux-amd64 \
+            mqvi-server-linux-arm64
+          do
+            if ! echo "$RELEASE" | jq -e \
+              --arg name "$FILE" \
+              '.assets | any(.name == $name)' >/dev/null
+            then
+              BUILD=true
+            fi
+          done
+
+          echo "build=$BUILD" >> "$GITHUB_OUTPUT"
+
+  desktop:
+    needs: prepare
+    if: needs.prepare.outputs.build == 'true'
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-latest
+            label: windows-x64
+          - platform: ubuntu-22.04
+            label: linux-x64
+
+    runs-on: ${{ matrix.platform }}
+
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libxtst-dev libx11-dev \
+            libxrandr-dev libxinerama-dev
+
+      - name: Setup MSVC
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Install dependencies
+        run: |
+          npm ci
+          npm ci --prefix client
+
+      - name: Configure private update source
+        shell: bash
+        run: |
+          node -e '
+            const fs = require("fs");
+            const p = require("./package.json");
+            const [owner, repo] =
+              process.env.GITHUB_REPOSITORY.split("/");
+            p.build.publish = {
+              provider: "github",
+              owner,
+              repo,
+              private: true
+            };
+            fs.writeFileSync(
+              "package.json",
+              JSON.stringify(p, null, 2)
+            );
+          '
+
+      - name: Build frontend
+        working-directory: client
+        run: npx vite build --outDir dist
+
+      - name: Compile audio capture
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: cl.exe /EHsc /O2 /W3 native\audio-capture.cpp /Fe:native\audio-capture.exe ole32.lib mmdevapi.lib user32.lib
+
+      - name: Compile game probe
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: cl.exe /EHsc /O2 /W3 native\game-probe.cpp /Fe:native\game-probe.exe pdh.lib user32.lib
+
+      - name: Compile Rust game capture
+        if: runner.os == 'Windows'
+        working-directory: native/game-capture
+        shell: cmd
+        run: |
+          cargo build --release --bin mqvi-game-capture
+          if errorlevel 1 exit /b 1
+          copy /Y target\release\mqvi-game-capture.exe ..\mqvi-game-capture.exe
+
+      - name: Compile Electron
+        run: npx tsc -p electron/tsconfig.json
+
+      - name: Build Windows unpacked
+        if: runner.os == 'Windows'
+        run: npx electron-builder --win --dir --publish never
+
+      - name: Embed custom icon
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: node_modules\rcedit\bin\rcedit-x64.exe release\win-unpacked\mqvi.exe --set-icon icons\mqvi-icon.ico
+
+      - name: Configure Windows updater
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          cat > release/win-unpacked/resources/app-update.yml <<EOF
+          provider: github
+          owner: ${GITHUB_REPOSITORY%/*}
+          repo: ${GITHUB_REPOSITORY#*/}
+          private: true
+          updaterCacheDirName: mqvi-custom-updater
+          EOF
+
+      - name: Build Windows installer
+        if: runner.os == 'Windows'
+        run: npx electron-builder --win nsis --prepackaged release/win-unpacked --publish never
+
+      - name: Build Linux AppImage
+        if: runner.os == 'Linux'
+        run: npx electron-builder --linux --publish never
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.label }}
+          if-no-files-found: error
+          path: |
+            release/mqvi-setup.*
+            release/latest*.yml
+
+  server:
+    needs: prepare
+    if: needs.prepare.outputs.build == 'true'
+    runs-on: ubuntu-22.04
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+
+      - name: Install dependencies
+        run: npm ci --prefix client
+
+      - name: Build frontend
+        working-directory: client
+        run: npx vite build --outDir dist
+
+      - name: Embed frontend
+        run: |
+          rm -rf server/static/dist
+          mkdir -p server/static release-server
+          cp -r client/dist server/static/dist
+
+      - name: Build server AMD64
+        working-directory: server
+        run: |
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+          go build -trimpath -ldflags="-s -w" \
+          -o ../release-server/mqvi-server-linux-amd64 .
+
+      - name: Build server ARM64
+        working-directory: server
+        run: |
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 \
+          go build -trimpath -ldflags="-s -w" \
+          -o ../release-server/mqvi-server-linux-arm64 .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: server-linux
+          if-no-files-found: error
+          path: release-server/*
+
+  publish:
+    needs: [prepare, desktop, server]
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: write
+
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate checksums
+        run: |
+          cd artifacts
+          sha256sum * > SHA256SUMS.txt
+
+      - name: Publish release assets
+        run: |
+          gh release upload "$RELEASE_TAG" \
+            artifacts/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --clobber

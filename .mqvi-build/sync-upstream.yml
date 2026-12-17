@@ -1,0 +1,158 @@
+
+name: Synchronize Mqvi stable release
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mqvi-upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+
+    env:
+      GH_TOKEN: ${{ github.token }}
+
+    steps:
+      - name: Synchronize stable release
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          gh auth setup-git
+
+          git clone --no-checkout \
+            --single-branch \
+            --branch custom \
+            "https://github.com/${GITHUB_REPOSITORY}.git" \
+            mqvi
+
+          cd mqvi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git fetch origin tag sync-patch-base
+
+          TAG=$(curl -fsSL \
+            https://api.github.com/repos/akinalpfdn/Mqvi/releases/latest \
+            | jq -er '.tag_name')
+
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Unexpected release tag: $TAG"
+            exit 1
+          fi
+
+          echo "Latest stable release: $TAG"
+
+          git fetch --no-tags \
+            https://github.com/akinalpfdn/Mqvi.git \
+            "refs/tags/$TAG:refs/mqvi-upstream/$TAG"
+
+          NEW_BASE=$(git rev-parse "refs/mqvi-upstream/$TAG^{commit}")
+          CURRENT=$(git rev-parse origin/custom)
+          publish_release() {
+            local commit="$1"
+            local release_tag="$TAG"
+
+            local existing_tag
+            existing_tag=$(git ls-remote --refs origin \
+              "refs/tags/$release_tag" | cut -f1)
+
+            if [ -z "$existing_tag" ]; then
+              git push origin "${commit}:refs/tags/${release_tag}"
+            elif [ "$existing_tag" != "$commit" ]; then
+              echo "Release tag already points to another commit"
+              return 1
+            fi
+
+            if gh release view "$release_tag" \
+              --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              echo "Release already exists: $release_tag"
+              return 0
+            fi
+
+            gh release create "$release_tag" \
+              --repo "$GITHUB_REPOSITORY" \
+              --verify-tag \
+              --title "Mqvi Custom $TAG" \
+              --notes "Based on upstream $TAG with custom modifications." \
+              --latest
+          }
+
+          OLD_BASE=$(git show \
+            origin/custom:.mqvi-upstream | tr -d '\r\n')
+
+          if [ "$NEW_BASE" = "$OLD_BASE" ]; then
+            if [ -n "$(git ls-remote --refs origin "refs/tags/$TAG")" ]; then
+              echo "Already up to date"
+              publish_release "$CURRENT"
+              exit 0
+            fi
+
+            git checkout --force --detach "$CURRENT"
+          else
+            git merge-base --is-ancestor "$OLD_BASE" "$NEW_BASE" || {
+              echo "Manual review required"
+              exit 1
+            }
+
+            git checkout --force --detach "$NEW_BASE"
+
+            if ! git cherry-pick sync-patch-base; then
+              echo "::error::Patch conflict"
+              git diff --name-only --diff-filter=U
+              git cherry-pick --abort
+              exit 1
+            fi
+          fi
+
+          git rm -r --ignore-unmatch .github/workflows
+
+          APP_VERSION=$(node -p "require('./package.json').version")
+
+          if [ "$APP_VERSION" != "${TAG#v}" ]; then
+            echo "Application version does not match release tag"
+            exit 1
+          fi
+
+          git fetch --no-tags origin \
+            refs/heads/main:refs/remotes/origin/main
+
+          mkdir -p .mqvi-build
+
+          git show origin/main:NOTICE.md > NOTICE.md
+
+          git show origin/main:.github/workflows/sync-upstream.yml \
+            > .mqvi-build/sync-upstream.yml
+
+          git show origin/main:.github/workflows/build-desktop.yml \
+            > .mqvi-build/build-desktop.yml
+
+          printf '%s\n' "$NEW_BASE" > .mqvi-upstream
+
+          git add -f NOTICE.md .mqvi-build .mqvi-upstream
+
+          TREE=$(git write-tree)
+
+          if [ "$TREE" = "$(git rev-parse "$CURRENT^{tree}")" ]; then
+            COMMIT="$CURRENT"
+          else
+            COMMIT=$(git commit-tree "$TREE" \
+              -p "$CURRENT" \
+              -m "Update custom Mqvi to $TAG")
+
+            git push origin "${COMMIT}:refs/heads/custom"
+          fi
+
+          publish_release "$COMMIT"
+
+          echo "Successfully updated and released $TAG"
+
