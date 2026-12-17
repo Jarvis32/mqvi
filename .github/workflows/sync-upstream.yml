@@ -54,13 +54,13 @@ jobs:
 
           git fetch --no-tags \
             https://github.com/akinalpfdn/Mqvi.git \
-            "refs/tags/$TAG:refs/tags/$TAG"
+            "refs/tags/$TAG:refs/mqvi-upstream/$TAG"
 
-          NEW_BASE=$(git rev-parse "$TAG^{commit}")
+          NEW_BASE=$(git rev-parse "refs/mqvi-upstream/$TAG^{commit}")
           CURRENT=$(git rev-parse origin/custom)
           publish_release() {
             local commit="$1"
-            local release_tag="mqvi-${TAG}-custom"
+            local release_tag="$TAG"
 
             local existing_tag
             existing_tag=$(git ls-remote --refs origin \
@@ -86,43 +86,73 @@ jobs:
               --notes "Based on upstream $TAG with custom modifications." \
               --latest
           }
+
           OLD_BASE=$(git show \
             origin/custom:.mqvi-upstream | tr -d '\r\n')
 
           if [ "$NEW_BASE" = "$OLD_BASE" ]; then
-            echo "Already up to date"
-            publish_release "$CURRENT"
-            exit 0
-          fi
+            if [ -n "$(git ls-remote --refs origin "refs/tags/$TAG")" ]; then
+              echo "Already up to date"
+              publish_release "$CURRENT"
+              exit 0
+            fi
 
-          git merge-base --is-ancestor "$OLD_BASE" "$NEW_BASE" || {
-            echo "Non-linear upstream update. Manual review required."
-            exit 1
-          }
+            git checkout --force --detach "$CURRENT"
+          else
+            git merge-base --is-ancestor "$OLD_BASE" "$NEW_BASE" || {
+              echo "Manual review required"
+              exit 1
+            }
 
-          git switch --detach "$NEW_BASE"
+            git checkout --force --detach "$NEW_BASE"
 
-          if ! git cherry-pick sync-patch-base; then
-            echo "::error::Patch conflict. Custom branch was not changed."
-            git diff --name-only --diff-filter=U
-            git cherry-pick --abort
-            exit 1
+            if ! git cherry-pick sync-patch-base; then
+              echo "::error::Patch conflict"
+              git diff --name-only --diff-filter=U
+              git cherry-pick --abort
+              exit 1
+            fi
           fi
 
           git rm -r --ignore-unmatch .github/workflows
 
+          APP_VERSION=$(node -p "require('./package.json').version")
+
+          if [ "$APP_VERSION" != "${TAG#v}" ]; then
+            echo "Application version does not match release tag"
+            exit 1
+          fi
+
+          git fetch --no-tags origin \
+            refs/heads/main:refs/remotes/origin/main
+
+          mkdir -p .mqvi-build
+
+          git show origin/main:NOTICE.md > NOTICE.md
+
+          git show origin/main:.github/workflows/sync-upstream.yml \
+            > .mqvi-build/sync-upstream.yml
+
+          git show origin/main:.github/workflows/build-desktop.yml \
+            > .mqvi-build/build-desktop.yml
+
           printf '%s\n' "$NEW_BASE" > .mqvi-upstream
 
-          git add -f .mqvi-upstream
+          git add -f NOTICE.md .mqvi-build .mqvi-upstream
 
           TREE=$(git write-tree)
 
-          COMMIT=$(git commit-tree "$TREE" \
-            -p "$CURRENT" \
-            -m "Update custom Mqvi to $TAG")
+          if [ "$TREE" = "$(git rev-parse "$CURRENT^{tree}")" ]; then
+            COMMIT="$CURRENT"
+          else
+            COMMIT=$(git commit-tree "$TREE" \
+              -p "$CURRENT" \
+              -m "Update custom Mqvi to $TAG")
 
-                    git push origin "${COMMIT}:refs/heads/custom"
+            git push origin "${COMMIT}:refs/heads/custom"
+          fi
 
           publish_release "$COMMIT"
 
           echo "Successfully updated and released $TAG"
+

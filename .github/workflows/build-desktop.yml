@@ -39,7 +39,7 @@ jobs:
 
           TAG=$(echo "$RELEASE" | jq -r '.tagName')
 
-          [[ "$TAG" =~ ^mqvi-v[0-9]+\.[0-9]+\.[0-9]+-custom$ ]]
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
 
           SHA=$(gh api \
             "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" \
