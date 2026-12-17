@@ -23,7 +23,6 @@ import VoiceUserContextMenu from "../voice/VoiceUserContextMenu";
 import MuteDurationPicker from "../servers/MuteDurationPicker";
 import MemberCard from "../members/MemberCard";
 import InviteFriendsModal from "../servers/InviteFriendsModal";
-import AddServerModal from "../servers/AddServerModal";
 import CreateChannelModal from "../channels/CreateChannelModal";
 import ChannelMuteDurationPicker from "../channels/ChannelMuteDurationPicker";
 import ChannelPermissionEditor from "../settings/ChannelPermissionEditor";
@@ -125,8 +124,6 @@ function ChannelTree({ onJoinVoice }: ChannelTreeProps) {
   // Channel permission modal state
   const [permModalChannel, setPermModalChannel] = useState<Channel | null>(null);
 
-  // Add Server modal state
-  const [showAddServer, setShowAddServer] = useState(false);
 
   const openTab = useUIStore((s) => s.openTab);
   const voiceStates = useVoiceStore((s) => s.voiceStates);
@@ -722,7 +719,6 @@ function ChannelTree({ onJoinVoice }: ChannelTreeProps) {
       <DMSection onShowUserCard={handleShowUserCard} />
 
       <ServerList
-        onAddServer={() => setShowAddServer(true)}
         onCreateChannel={() => {
           setCreateModalMode(undefined);
           setCreateModalCategoryId(undefined);
@@ -851,12 +847,6 @@ function ChannelTree({ onJoinVoice }: ChannelTreeProps) {
         )}
       />
 
-      {/* Add Server Modal */}
-      {showAddServer && (
-        <AddServerModal
-          onClose={() => setShowAddServer(false)}
-        />
-      )}
 
       {/* User Profile Card (shared between FriendsSection / DMSection / voice participants) */}
       {userCardTarget && (

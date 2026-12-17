@@ -28,7 +28,7 @@ const ACTIVE_URL_KEY = "mqvi_server_url";
 function getDefaultUrl(): string {
   const envUrl = import.meta.env.VITE_SERVER_URL;
   if (envUrl) return (envUrl as string).replace(/\/$/, "");
-  return "https://mqvi.net";
+  return "https://chat.nullv.space";
 }
 
 function loadConnections(): SavedConnection[] {
